@@ -138,7 +138,7 @@ internal fun MainActivity.showDuration() = sheet("Длительность") { d
     },top=24)
 }
 
-internal fun MainActivity.showSettings() = sheet("Настройки") { dialog ->
+internal fun MainActivity.showSettings(): Unit = sheet("Настройки") { dialog ->
     fun setting(title: String, sub: String, enabled: Boolean, change: (Boolean) -> Unit) {
         val row = line().apply { minimumHeight = dp(66) }
         val texts=column()

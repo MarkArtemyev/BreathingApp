@@ -114,7 +114,7 @@ class MainActivity : AppCompatActivity() {
         }
         shell.addView(scroll, FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER_HORIZONTAL))
         content = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        scroll.addView(content,ScrollView.LayoutParams(MATCH,WRAP))
+        scroll.addView(content,FrameLayout.LayoutParams(MATCH,WRAP))
         buildScreen()
         setContentView(shell)
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { v,insets ->
