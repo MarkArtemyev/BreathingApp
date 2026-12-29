@@ -83,13 +83,13 @@ def find(nodes, label):
 
 
 def exercise(serial, shell):
-    def wait(*labels, without=None, timeout=25):
+    def wait(*labels, without=None, timeout=48):
         deadline = time.monotonic() + timeout
         nodes = []
         while time.monotonic() < deadline:
             xml = shell(
                 "p=/data/local/tmp/breath-$$.xml; "
-                "uiautomator dump --compressed $p >/dev/null && cat $p; rm -f $p"
+                "timeout 13 uiautomator dump --compressed $p >/dev/null && cat $p; rm -f $p"
             )
             try:
                 root = ET.fromstring(xml[xml.index("<hierarchy"):])
@@ -135,7 +135,9 @@ def exercise(serial, shell):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
+    time.sleep(4)
     launch()
+    shot("00-open", settle=2)
     nodes = home()
     shot("01-home")
     tap(nodes, "Настройки")
@@ -205,7 +207,12 @@ def main():
     result = adb("-s", serial, "install", "-t", str(args.apk), timeout=120)
     if b"Success" not in result:
         raise RuntimeError(result.decode("utf-8", "replace"))
-    exercise(serial, shell)
+    try:
+        exercise(serial, shell)
+    except Exception:
+        print(adb("-s", serial, "logcat", "-b", "crash", "-d", "-t", "70").decode("utf-8", "replace"), flush=True)
+        (OUTPUT / "error.png").write_bytes(adb("-s", serial, "exec-out", "screencap", "-p"))
+        raise
 
 
 if __name__ == "__main__":
