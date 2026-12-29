@@ -8,7 +8,8 @@ class ResourceConflictMarkersTest {
 
     @Test
     fun resourceXmlFilesShouldNotContainMergeMarkersOrCodexBranchText() {
-        val projectRoot = File(System.getProperty("user.dir"))
+        val projectRoot = generateSequence(File(System.getProperty("user.dir"))) { it.parentFile }
+            .first { it.resolve("settings.gradle.kts").isFile }
         val resDir = File(projectRoot, "app/src/main/res")
         assertTrue("Resource directory not found: ${resDir.path}", resDir.exists())
 

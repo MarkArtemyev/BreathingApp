@@ -1,401 +1,379 @@
 package com.example.breathingapp
 
-import android.animation.ValueAnimator
-import android.content.Context
-import android.content.SharedPreferences
+import android.Manifest
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.*
-import android.view.MenuItem
+import android.view.*
 import android.widget.*
-import androidx.appcompat.app.AlertDialog
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-
-data class BreathingPattern(
-    val name: String,
-    val durations: LongArray,
-    val instructions: Array<String>,
-    val colors: IntArray,
-    val animationType: IntArray
-)
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
+    internal lateinit var journal: PracticeJournal
+    private var practice: Practice? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastCue = -1
+    private var lastCheckpoint = -1L
+    private var lastSecond = -1L
+    private var foreground = false
+    private var player: MediaPlayer? = null
+    private var request: AudioFocusRequest? = null
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val audioListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (change < 0) runOnUiThread { if (practice?.playing == true) freeze() }
+    }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { enabled ->
+        journal.reminder = enabled
+        DailyReminder.schedule(this)
+        if (!enabled) toast("Для напоминаний разрешите уведомления в настройках телефона.")
+        if (!isFinishing) showSettings()
+    }
+    internal fun allowReminder() {
+        if (Build.VERSION.SDK_INT >= 33 && !DailyReminder.permitted(this))
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else {
+            journal.reminder = true
+            DailyReminder.schedule(this)
+            showSettings()
+        }
+    }
+    internal fun toast(message: String) = Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
 
-    private lateinit var modeTextView: TextView
-    private lateinit var timerTextView: TextView
-    private lateinit var instructionTextView: TextView
-    private lateinit var cyclesTextView: TextView
-    private lateinit var startButton: Button
-    private lateinit var finishButton: Button
-    private lateinit var vibrationButton: Button
-    private lateinit var musicButton: ImageButton
-    private lateinit var menuButton: ImageButton
-    private lateinit var breathingCircle: ImageView
+    private lateinit var halo: BreathHaloView
+    private lateinit var strip: PhaseStrip
+    private lateinit var heading: TextView
+    private lateinit var caption: TextView
+    private lateinit var numeral: TextView
+    private lateinit var prompt: TextView
+    private lateinit var details: TextView
+    private lateinit var stage: FrameLayout
+    private lateinit var start: TextView
+    private lateinit var end: TextView
+    private lateinit var sound: Glyph
+    private lateinit var settings: Glyph
+    private lateinit var history: Glyph
+    private lateinit var duration: LinearLayout
+    private lateinit var mode: LinearLayout
+    private lateinit var arrow: Glyph
+    private lateinit var length: TextView
+    private lateinit var cycles: TextView
+    private lateinit var content: LinearLayout
+    private lateinit var shell: FrameLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var center: LinearLayout
+    private lateinit var hint: TextView
+    internal val catalog get() = rhythms(journal.custom)
+    internal val selected get() = catalog.firstOrNull { it.key == journal.selected } ?: catalog.first()
 
-    private var running = false
-    private var cyclesCompleted = 0
-    private var currentTimer: CountDownTimer? = null
-    private var currentPhase = 0
-    private var currentAnimator: ValueAnimator? = null
-    private var currentPattern: BreathingPattern? = null
-    private var isVibrationOn = false
-    private var isMusicOn = false
-    private var mediaPlayer: MediaPlayer? = null
-    private lateinit var preferences: SharedPreferences
-
-    private val vibrator: Vibrator by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { confirmEnd() }
+    }
+    private val tick = object : Runnable {
+        override fun run() {
+            val p = practice ?: return
+            if (!foreground || !p.playing) return
+            val now = SystemClock.elapsedRealtime()
+            if (p.elapsed(now) >= p.total) { finishPractice(p); return }
+            drawPractice(p,now)
+            val cp = p.elapsed(now) / 5000L
+            if (cp != lastCheckpoint) { journal.checkpoint(p,now); lastCheckpoint = cp }
+            handler.postDelayed(this,if (journal.quietMotion) 90L else 32L)
         }
     }
 
-    private val patternRelax = BreathingPattern(
-        "Релакс (4-7-8)",
-        longArrayOf(4000L, 7000L, 8000L),
-        arrayOf("ВДЫХАЙ", "ЗАДЕРЖИ", "ВЫДЫХАЙ"),
-        intArrayOf(R.color.breatheIn, R.color.hold, R.color.breatheOut),
-        intArrayOf(0, 2, 1)
-    )
-
-    private val patternBox = BreathingPattern(
-        "Квадрат (Focus)",
-        longArrayOf(4000L, 4000L, 4000L, 4000L),
-        arrayOf("ВДЫХАЙ", "ЗАДЕРЖИ", "ВЫДЫХАЙ", "ЗАДЕРЖИ"),
-        intArrayOf(R.color.breatheIn, R.color.hold, R.color.breatheOut, R.color.hold),
-        intArrayOf(0, 2, 1, 2)
-    )
-
-    private val patternDragon = BreathingPattern(
-        "Дыхание дракона",
-        longArrayOf(3000L, 1000L, 6000L),
-        arrayOf("ВДОХНИ НОСОМ", "СОБЕРИСЬ", "ВЫДОХНИ КАК ДРАКОН"),
-        intArrayOf(R.color.breatheIn, R.color.hold, R.color.breatheOut),
-        intArrayOf(0, 2, 1)
-    )
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
-        preferences = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
-        modeTextView = findViewById(R.id.modeTextView)
-        timerTextView = findViewById(R.id.timerTextView)
-        instructionTextView = findViewById(R.id.instructionTextView)
-        cyclesTextView = findViewById(R.id.cyclesTextView)
-        startButton = findViewById(R.id.startButton)
-        finishButton = findViewById(R.id.finishButton)
-        vibrationButton = findViewById(R.id.vibrationButton)
-        musicButton = findViewById(R.id.musicButton)
-        menuButton = findViewById(R.id.menuButton)
-        breathingCircle = findViewById(R.id.breathingCircle)
-
-        restorePreferences()
-
-        startButton.setOnClickListener { toggleTimer() }
-        finishButton.setOnClickListener { resetCycle() }
-        vibrationButton.setOnClickListener { toggleVibration() }
-        musicButton.setOnClickListener { toggleMusic() }
-        menuButton.setOnClickListener { showMenu() }
-
-        updateSwitchesUI()
-        updateUIForPattern()
-    }
-
-    private fun showMenu() {
-        val popup = PopupMenu(this, menuButton)
-        popup.menu.add(0, 1, 0, "Релакс (4-7-8)")
-        popup.menu.add(0, 2, 1, "Квадрат (Focus)")
-        popup.menu.add(0, 3, 2, "Дыхание дракона")
-        popup.menu.add(0, 4, 3, "⚙️ Свой режим")
-
-        popup.setOnMenuItemClickListener { item: MenuItem ->
-            when (item.itemId) {
-                1 -> setPattern(patternRelax)
-                2 -> setPattern(patternBox)
-                3 -> setPattern(patternDragon)
-                4 -> showCustomDialog()
-            }
-            true
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        journal = PracticeJournal(this)
+        practice = journal.restore()
+        onBackPressedDispatcher.addCallback(this,back)
+        WindowCompat.setDecorFitsSystemWindows(window,false)
+        shell = FrameLayout(this).apply { setBackgroundColor(NIGHT) }
+        shell.addView(ImageView(this).apply {
+            setImageResource(R.drawable.lagoon)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        },FrameLayout.LayoutParams(MATCH,MATCH))
+        shell.addView(View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0x33030f19,0x0d051422,0x8803121c.toInt(),0xfc06121c.toInt()))
+        },FrameLayout.LayoutParams(MATCH,MATCH))
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
-        popup.show()
+        shell.addView(scroll, FrameLayout.LayoutParams(MATCH,MATCH,Gravity.CENTER_HORIZONTAL))
+        content = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        scroll.addView(content,ScrollView.LayoutParams(MATCH,WRAP))
+        buildScreen()
+        setContentView(shell)
+        ViewCompat.setOnApplyWindowInsetsListener(scroll) { v,insets ->
+            val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(i.left,i.top,i.right,i.bottom)
+            fitStage()
+            insets
+        }
+        scroll.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> fitStage() }
+        if (practice == null) idle() else updateSession()
+        if (journal.reminder) DailyReminder.schedule(this)
     }
 
-    private fun setPattern(pattern: BreathingPattern) {
-        resetCycle()
-        currentPattern = pattern
-        preferences.edit().putString(KEY_PATTERN_NAME, pattern.name).apply()
-        updateUIForPattern()
-    }
-
-    private fun updateUIForPattern() {
-        val pattern = currentPattern ?: return
-        modeTextView.text = pattern.name
-        instructionTextView.text = pattern.name
-        timerTextView.text = (pattern.durations[0] / 1000).toString()
-        instructionTextView.setTextColor(ContextCompat.getColor(this, R.color.textDefault))
-        timerTextView.setTextColor(ContextCompat.getColor(this, R.color.textDefault))
-    }
-
-    private fun toggleTimer() {
-        running = !running
-        startButton.text = if (running) "Пауза" else "Начать"
-
-        if (running) {
-            startPhase(currentPhase)
-        } else {
-            currentTimer?.cancel()
-            currentAnimator?.pause()
+    private fun fitStage() {
+        val density = resources.displayMetrics.density
+        val heightDp = (scroll.height - scroll.paddingTop - scroll.paddingBottom) / density
+        val widthDp = (scroll.width - scroll.paddingLeft - scroll.paddingRight) / density
+        if (heightDp <= 0 || widthDp <= 0) return
+        val inset = maxOf(dp(21), ((widthDp - 496) * density / 2).roundToInt())
+        val compact = heightDp < 665
+        val side = (heightDp - (if (compact) 367 else 414)).coerceIn(192f, minOf(390f,widthDp).coerceAtLeast(192f))
+        content.setPadding(inset,dp(if(compact) 6 else 16),inset,dp(if(compact) 12 else 22))
+        stage.layoutParams = (stage.layoutParams as LinearLayout.LayoutParams).apply {
+            width = (side*density).roundToInt()
+            height = width
+            marginStart = -inset
+            marginEnd = -inset
+        }
+        numeral.textSize = (side*.124f).coerceIn(25f,45f)
+        prompt.textSize = (side*.05f).coerceIn(12f,16f)
+        center.minimumHeight = (side*density*.32f).roundToInt()
+        center.minimumWidth = (side*density*.38f).roundToInt()
+        center.layoutParams = (center.layoutParams as FrameLayout.LayoutParams).apply {
+            width = (side*density*.40f).roundToInt()
         }
     }
 
-    private fun startPhase(phase: Int) {
-        val pattern = currentPattern ?: return
-        currentPhase = phase
-        val duration = pattern.durations[phase]
-        val instruction = pattern.instructions[phase]
-        val colorRes = pattern.colors[phase]
-        val color = ContextCompat.getColor(this, colorRes)
-        val animType = pattern.animationType[phase]
-
-        instructionTextView.text = instruction
-        instructionTextView.setTextColor(color)
-        timerTextView.setTextColor(color)
-
-        breathingCircle.setColorFilter(color)
-
-        animateCircle(duration, animType)
-
-        if (isVibrationOn) vibrateShort()
-
-        currentTimer?.cancel()
-        currentTimer = object : CountDownTimer(duration, 1000) {
-            override fun onTick(millisUntilFinished: Long) {
-                timerTextView.text = ((millisUntilFinished / 1000) + 1).toString()
-            }
-
-            override fun onFinish() {
-                val nextPhase = (currentPhase + 1) % pattern.durations.size
-                if (nextPhase == 0 && running) {
-                    cyclesCompleted++
-                    cyclesTextView.text = "Циклов: $cyclesCompleted"
-                }
-                if (running) startPhase(nextPhase)
-            }
-        }.start()
+    private fun buildScreen() {
+        val bar = line()
+        bar.put(Glyph(this,Mark.LEAF,SEA),30,30)
+        bar.put(copyText("Дыхание",20f,PAPER,true,Gravity.START),0,WRAP,weight=1f,gap=9)
+        history = icon(Mark.STATS,"Моя практика") { showHistory() }
+        sound = icon(Mark.SILENT,"Музыка") { setMusic(!journal.music) }
+        settings = icon(Mark.SETTINGS,"Настройки") { showSettings() }
+        bar.put(history,48,48)
+        bar.put(sound,48,48,gap=6)
+        bar.put(settings,48,48,gap=6)
+        content.put(bar)
+        content.put(Space(this),h=5,weight=0.6f)
+        hint = copyText("",12f,SEA,true).apply { letterSpacing=.12f }
+        content.put(hint,top=12)
+        mode = line().apply { gravity = Gravity.CENTER; minimumHeight = dp(48) }
+        heading = copyText("",31f,PAPER,true).apply {
+            setSingleLine()
+            setAutoSize(20,31)
+        }
+        arrow = Glyph(this,Mark.DOWN,SEA)
+        mode.put(heading,0,WRAP,weight=1f)
+        mode.put(arrow,22,22,gap=6)
+        mode.click("Выбрать ритм") { showRhythms() }
+        content.put(mode,WRAP,WRAP,top=3)
+        caption = copyText("",15f,QUIET)
+        content.put(caption,top=2)
+        content.put(Space(this),h=3,weight=.4f)
+        stage = FrameLayout(this)
+        halo = BreathHaloView(this)
+        stage.addView(halo, FrameLayout.LayoutParams(MATCH,MATCH))
+        center = column().apply { gravity = Gravity.CENTER }
+        numeral = copyText("",36f,PAPER).apply {
+            typeface = Typeface.create("sans-serif-light",Typeface.NORMAL)
+            setSingleLine()
+            setAutoSize(15,44)
+        }
+        prompt = copyText("",14f,SEA,true).apply {
+            setSingleLine()
+            setAutoSize(10,16)
+        }
+        center.put(numeral)
+        center.put(prompt,top=3)
+        stage.addView(center,FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER))
+        content.put(stage,260,260)
+        content.put(Space(this),h=4,weight=.6f)
+        strip = PhaseStrip(this)
+        content.put(strip,h=5)
+        details = copyText("",14f,QUIET,true)
+        content.put(details,top=12)
+        content.put(Space(this),h=12,weight=.8f)
+        duration = line().apply {
+            minimumHeight=dp(56)
+            background = surface(tile(0xb2122a34.toInt(),18))
+            setPadding(dp(17),dp(9),dp(15),dp(9))
+        }
+        cycles = copyText("",16f,PAPER,true,Gravity.START)
+        duration.put(cycles,0,WRAP,weight=1f)
+        length = copyText("",16f,SEA,true)
+        duration.put(length,WRAP)
+        duration.put(Glyph(this,Mark.DOWN,QUIET),18,18,gap=9)
+        duration.click("Длительность") { showDuration() }
+        content.put(duration)
+        val buttons = line()
+        start = action("Начать",true) { toggle() }
+        end = action("Завершить") { confirmEnd() }
+        buttons.put(start,0,WRAP,weight=1f)
+        buttons.put(end,0,WRAP,weight=1f,gap=10)
+        content.put(buttons,top=14)
     }
 
-    private fun animateCircle(duration: Long, animType: Int) {
-        if (currentAnimator != null && currentAnimator!!.isPaused) {
-            currentAnimator?.resume()
+    private fun TextView.setAutoSize(min: Int, max: Int) {
+        if (Build.VERSION.SDK_INT>=26) setAutoSizeTextTypeUniformWithConfiguration(min,max,1,android.util.TypedValue.COMPLEX_UNIT_SP)
+    }
+
+    private fun active(on: Boolean) {
+        back.isEnabled = on
+        duration.visibility = if (on) View.GONE else View.VISIBLE
+        end.visibility = if (on) View.VISIBLE else View.GONE
+        for (v in listOf(arrow,settings,history)) v.visibility = if (on) View.GONE else View.VISIBLE
+        mode.isClickable = !on
+        mode.isFocusable = !on
+        mode.contentDescription = if (on) null else "Выбрать ритм"
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    internal fun idle() {
+        active(false)
+        val pattern=selected
+        val total = pattern.cycle*journal.cycles
+        hint.text = "РИТМ"
+        heading.text = pattern.title
+        caption.text = pattern.description
+        strip.display(pattern,-1,0f)
+        details.text = pattern.phases.joinToString("   ·   ") { "${it.breath.title} ${it.seconds}" }
+        cycles.text = cyclesText(journal.cycles)
+        length.text = clockText(total)
+        numeral.text = pattern.signature.replace(" · ","·")
+        prompt.text = "секунды"
+        halo.show(.76f,0f,false,true,journal.quietMotion)
+        start.text = "Начать"
+        soundIcon()
+    }
+    private fun toggle() {
+        if (practice?.playing == true) { freeze(); return }
+        val p = practice ?: Practice(selected,journal.cycles).also {
+            practice=it
+            lastCue=-1
+        }
+        p.resume(SystemClock.elapsedRealtime())
+        lastCheckpoint = -1
+        lastSecond = -1
+        updateSession()
+        handler.removeCallbacks(tick)
+        tick.run()
+        playMusic()
+    }
+    private fun updateSession() {
+        val p = practice ?: return
+        active(true)
+        if (!p.playing) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        start.text = if (p.playing) "Пауза" else "Дальше"
+        heading.text = if (p.playing) p.rhythm.title else "На паузе"
+        caption.text = if (p.playing) p.rhythm.signature else p.rhythm.title
+        soundIcon()
+        lastSecond=-1
+        drawPractice(p,SystemClock.elapsedRealtime())
+    }
+    private fun drawPractice(p: Practice, now: Long) {
+        val frame = p.frame(now)
+        val cue = frame.cycle*10+frame.index
+        if (p.playing && lastCue != cue) {
+            if (journal.vibration) {
+                @Suppress("DEPRECATION")
+                val motor = getSystemService(Vibrator::class.java)
+                if (Build.VERSION.SDK_INT >= 26) motor.vibrate(VibrationEffect.createOneShot(36,105))
+                else @Suppress("DEPRECATION") motor.vibrate(36L)
+            }
+            lastCue = cue
+        }
+        val sec = (frame.remaining+999L)/1000L
+        if (lastSecond != sec) {
+            lastSecond=sec
+            hint.text = "ЦИКЛ ${frame.cycle+1} ИЗ ${p.cycles}"
+            numeral.text = ((frame.phaseLeft+999L)/1000L).toString()
+            prompt.text = frame.phase.breath.title
+            details.text = "${frame.phase.breath.title}  ·  ${frame.phase.seconds} с      Осталось  ${clockText(frame.remaining)}"
+        }
+        strip.display(p.rhythm,frame.index,frame.fraction)
+        halo.show(frame.expansion,frame.fraction,p.playing,false,journal.quietMotion)
+    }
+    private fun freeze() {
+        val p = practice ?: return
+        if (!p.playing) return
+        handler.removeCallbacks(tick)
+        val now = SystemClock.elapsedRealtime()
+        p.pause(now)
+        stopMusic()
+        if (p.elapsed(now) >= p.total) { finishPractice(p); return }
+        journal.checkpoint(p,now)
+        updateSession()
+    }
+    private fun confirmEnd() {
+        freeze()
+        if (practice == null) return
+        confirm("Закончить раньше?","Этот сеанс не попадёт в статистику.","Завершить") {
+            practice=null
+            journal.checkpoint(null,0L)
+            idle()
+        }
+    }
+    private fun finishPractice(p: Practice) {
+        if (practice !== p) return
+        handler.removeCallbacks(tick)
+        stopMusic()
+        practice = null
+        journal.complete(p)
+        idle()
+        if (foreground && !isFinishing) showFinished(p)
+    }
+    internal fun setMusic(enabled: Boolean) {
+        journal.music = enabled
+        soundIcon()
+        if (enabled) {
+            if (practice?.playing == true) playMusic() else toast("Музыка включится с началом практики")
+        } else stopMusic()
+    }
+    private fun soundIcon() {
+        sound.mark = if (journal.music) Mark.SOUND else Mark.SILENT
+        sound.contentDescription = if (journal.music) "Выключить музыку" else "Включить музыку"
+        sound.tint = if (journal.music) SEA else PAPER
+        sound.invalidate()
+    }
+    @Suppress("DEPRECATION")
+    private fun playMusic() {
+        if (!journal.music || player != null || practice?.playing != true || !foreground) return
+        val result = if (Build.VERSION.SDK_INT >= 26) {
+            val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .setOnAudioFocusChangeListener(audioListener).build()
+            request=focus
+            audio.requestAudioFocus(focus)
+        } else audio.requestAudioFocus(audioListener,AudioManager.STREAM_MUSIC,AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            request = null
+            toast("Звук занят другим приложением")
             return
         }
-        currentAnimator?.cancel()
-
-        val currentScale = breathingCircle.scaleX
-        var targetScale = currentScale
-
-        when (animType) {
-            0 -> targetScale = 1.0f
-            1 -> targetScale = 0.5f
-            2 -> targetScale = currentScale
-        }
-
-        if (targetScale == currentScale) return
-
-        currentAnimator = ValueAnimator.ofFloat(currentScale, targetScale).apply {
-            this.duration = duration
-            addUpdateListener {
-                val scale = it.animatedValue as Float
-                breathingCircle.scaleX = scale
-                breathingCircle.scaleY = scale
-            }
-            start()
-        }
+        try {
+            player = checkNotNull(MediaPlayer.create(this,R.raw.background_music))
+            player?.apply { isLooping=true; setVolume(.32f,.32f); start() }
+        } catch (_: Exception) { stopMusic(); toast("Не удалось включить музыку") }
     }
-
-    private fun vibrateShort() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createOneShot(100, VibrationEffect.DEFAULT_AMPLITUDE))
-        } else {
-            @Suppress("DEPRECATION")
-            vibrator.vibrate(100)
-        }
+    @Suppress("DEPRECATION")
+    private fun stopMusic() {
+        player?.release()
+        player = null
+        if (Build.VERSION.SDK_INT >= 26) request?.let { audio.abandonAudioFocusRequest(it) }
+        else audio.abandonAudioFocus(audioListener)
+        request = null
     }
-
-    private fun toggleVibration() {
-        isVibrationOn = !isVibrationOn
-        preferences.edit().putBoolean(KEY_VIBRATION, isVibrationOn).apply()
-        updateSwitchesUI()
-    }
-
-    private fun toggleMusic() {
-        if (isMusicOn) {
-            mediaPlayer?.pause()
-            isMusicOn = false
-            musicButton.alpha = 0.5f
-            musicButton.setImageResource(R.drawable.ic_music_off)
-        } else {
-            if (mediaPlayer == null) {
-                mediaPlayer = MediaPlayer.create(this, R.raw.background_music)
-                mediaPlayer?.isLooping = true
-            }
-            mediaPlayer?.start()
-            isMusicOn = true
-            musicButton.alpha = 1.0f
-            musicButton.setImageResource(R.drawable.ic_music_on)
-        }
-        preferences.edit().putBoolean(KEY_MUSIC, isMusicOn).apply()
-    }
-
-    private fun resetCycle() {
-        running = false
-        currentTimer?.cancel()
-        currentAnimator?.cancel()
-        cyclesCompleted = 0
-        currentPhase = 0
-
-        cyclesTextView.text = "Циклов: 0"
-        updateUIForPattern()
-        startButton.text = "Начать"
-
-        breathingCircle.scaleX = 0.5f
-        breathingCircle.scaleY = 0.5f
-        breathingCircle.clearColorFilter()
-        breathingCircle.setColorFilter(ContextCompat.getColor(this, R.color.breatheIn))
-    }
-
-    private fun showCustomDialog() {
-        val layout = LinearLayout(this)
-        layout.orientation = LinearLayout.VERTICAL
-        layout.setPadding(50, 40, 50, 10)
-
-        val input1 = EditText(this).apply {
-            hint = "Вдох (сек)"
-            inputType = 2
-            setText((preferences.getLong(KEY_CUSTOM_INHALE, 4000L) / 1000).toString())
-        }
-        val input2 = EditText(this).apply {
-            hint = "Пауза (сек)"
-            inputType = 2
-            setText((preferences.getLong(KEY_CUSTOM_HOLD_1, 0L) / 1000).toString())
-        }
-        val input3 = EditText(this).apply {
-            hint = "Выдох (сек)"
-            inputType = 2
-            setText((preferences.getLong(KEY_CUSTOM_EXHALE, 4000L) / 1000).toString())
-        }
-        val input4 = EditText(this).apply {
-            hint = "Пауза (сек)"
-            inputType = 2
-            setText((preferences.getLong(KEY_CUSTOM_HOLD_2, 0L) / 1000).toString())
-        }
-
-        layout.addView(input1)
-        layout.addView(input2)
-        layout.addView(input3)
-        layout.addView(input4)
-
-        AlertDialog.Builder(this)
-            .setTitle("Настрой ритм")
-            .setView(layout)
-            .setPositiveButton("OK") { _, _ ->
-                val t1 = (input1.text.toString().toLongOrNull() ?: 4) * 1000
-                val t2 = (input2.text.toString().toLongOrNull() ?: 0) * 1000
-                val t3 = (input3.text.toString().toLongOrNull() ?: 4) * 1000
-                val t4 = (input4.text.toString().toLongOrNull() ?: 0) * 1000
-
-                saveCustomPattern(t1, t2, t3, t4)
-
-                val custom = BreathingPattern(
-                    "Свой режим",
-                    longArrayOf(t1, t2, t3, t4),
-                    arrayOf("ВДОХ", "ДЕРЖИ", "ВЫДОХ", "ДЕРЖИ"),
-                    intArrayOf(R.color.breatheIn, R.color.hold, R.color.breatheOut, R.color.hold),
-                    intArrayOf(0, 2, 1, 2)
-                )
-                setPattern(custom)
-            }
-            .setNegativeButton("Отмена", null)
-            .show()
-    }
-
-    override fun onPause() {
-        super.onPause()
-        mediaPlayer?.pause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (isMusicOn) mediaPlayer?.start()
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        currentTimer?.cancel()
-        mediaPlayer?.release()
-    }
-
-    private fun restorePreferences() {
-        isVibrationOn = preferences.getBoolean(KEY_VIBRATION, false)
-        isMusicOn = preferences.getBoolean(KEY_MUSIC, false)
-
-        val selectedPattern = preferences.getString(KEY_PATTERN_NAME, patternRelax.name)
-        currentPattern = when (selectedPattern) {
-            patternBox.name -> patternBox
-            patternDragon.name -> patternDragon
-            CUSTOM_PATTERN_NAME -> buildCustomPatternFromPrefs()
-            else -> patternRelax
-        }
-
-        if (isMusicOn) {
-            mediaPlayer = MediaPlayer.create(this, R.raw.background_music)
-            mediaPlayer?.isLooping = true
-            mediaPlayer?.start()
-        }
-    }
-
-    private fun buildCustomPatternFromPrefs(): BreathingPattern {
-        val t1 = preferences.getLong(KEY_CUSTOM_INHALE, 4000L)
-        val t2 = preferences.getLong(KEY_CUSTOM_HOLD_1, 0L)
-        val t3 = preferences.getLong(KEY_CUSTOM_EXHALE, 4000L)
-        val t4 = preferences.getLong(KEY_CUSTOM_HOLD_2, 0L)
-        return BreathingPattern(
-            CUSTOM_PATTERN_NAME,
-            longArrayOf(t1, t2, t3, t4),
-            arrayOf("ВДОХ", "ДЕРЖИ", "ВЫДОХ", "ДЕРЖИ"),
-            intArrayOf(R.color.breatheIn, R.color.hold, R.color.breatheOut, R.color.hold),
-            intArrayOf(0, 2, 1, 2)
-        )
-    }
-
-    private fun saveCustomPattern(t1: Long, t2: Long, t3: Long, t4: Long) {
-        preferences.edit()
-            .putLong(KEY_CUSTOM_INHALE, t1)
-            .putLong(KEY_CUSTOM_HOLD_1, t2)
-            .putLong(KEY_CUSTOM_EXHALE, t3)
-            .putLong(KEY_CUSTOM_HOLD_2, t4)
-            .apply()
-    }
-
-    private fun updateSwitchesUI() {
-        vibrationButton.text = if (isVibrationOn) "Вибрация: вкл" else "Вибрация: выкл"
-        musicButton.alpha = if (isMusicOn) 1.0f else 0.5f
-        musicButton.setImageResource(if (isMusicOn) R.drawable.ic_music_on else R.drawable.ic_music_off)
-    }
-
-    companion object {
-        private const val PREFS_NAME = "breathing_settings"
-        private const val KEY_VIBRATION = "vibration_enabled"
-        private const val KEY_MUSIC = "music_enabled"
-        private const val KEY_PATTERN_NAME = "selected_pattern"
-        private const val KEY_CUSTOM_INHALE = "custom_inhale"
-        private const val KEY_CUSTOM_HOLD_1 = "custom_hold_1"
-        private const val KEY_CUSTOM_EXHALE = "custom_exhale"
-        private const val KEY_CUSTOM_HOLD_2 = "custom_hold_2"
-        private const val CUSTOM_PATTERN_NAME = "Свой режим"
-    }
+    override fun onResume() { super.onResume(); foreground=true }
+    override fun onPause() { foreground=false; freeze(); super.onPause() }
+    override fun onDestroy() { handler.removeCallbacks(tick); stopMusic(); super.onDestroy() }
 }

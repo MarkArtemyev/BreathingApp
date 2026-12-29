@@ -1,0 +1,51 @@
+name: Breathing Studio Android
+on:
+  push:
+    branches: [feature/focus-and-flow]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: practice-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Compile and test
+        run: bash gradlew :app:assembleDebug :app:testDebugUnitTest --max-workers=2
+      - name: Debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: breath-qa
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+      - run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+      - name: Check a full practice on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_5
+          ram-size: 3072M
+          disable-animations: false
+          script: python3 tools/screen_check.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: breath-screens
+          path: build/phone-screens/*.png
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Release and lint
+        if: always()
+        run: bash gradlew :app:lintDebug :app:assembleRelease --max-workers=2
