@@ -1,4 +1,4 @@
-"""Exercise the debug app on a fresh Android 35 GitHub-hosted emulator."""
+"""Exercise the debug app on a fresh Android 14 GitHub-hosted emulator."""
 
 import argparse
 import os
@@ -40,11 +40,11 @@ def emulator():
 
     if not (
         shell("getprop", "ro.kernel.qemu") == "1"
-        and shell("getprop", "ro.build.version.sdk") == "35"
+        and shell("getprop", "ro.build.version.sdk") == "34"
         and shell("getprop", "ro.product.cpu.abi") == "x86_64"
         and shell("getprop", "sys.boot_completed") == "1"
     ):
-        raise RuntimeError("Expected a booted Android 35 x86_64 emulator")
+        raise RuntimeError("Expected a booted Android 14 x86_64 emulator")
     if f"package:{PACKAGE}" in shell("pm", "list", "packages", PACKAGE).splitlines():
         raise RuntimeError("Expected a clean AVD without BreathingApp")
     return serial, shell
@@ -135,6 +135,8 @@ def exercise(serial, shell):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shell("input", "keyevent", "KEYCODE_WAKEUP")
     shell("wm", "dismiss-keyguard")
+    shell("wm", "size", "800x1720")
+    shell("wm", "density", "320")
     time.sleep(4)
     launch()
     shot("00-open", settle=2)
