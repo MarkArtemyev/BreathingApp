@@ -137,6 +137,7 @@ class MainActivity : AppCompatActivity() {
         val compact = heightDp < 665
         val side = (heightDp - (if (compact) 367 else 414)).coerceIn(192f, minOf(390f,widthDp).coerceAtLeast(192f))
         content.setPadding(inset,dp(if(compact) 6 else 16),inset,dp(if(compact) 12 else 22))
+        fitHeading()
         stage.layoutParams = (stage.layoutParams as LinearLayout.LayoutParams).apply {
             width = (side*density).roundToInt()
             height = width
@@ -167,15 +168,12 @@ class MainActivity : AppCompatActivity() {
         hint = copyText("",12f,SEA,true).apply { letterSpacing=.12f }
         content.put(hint,top=12)
         mode = line().apply { gravity = Gravity.CENTER; minimumHeight = dp(48) }
-        heading = copyText("",31f,PAPER,true).apply {
-            setSingleLine()
-            setAutoSize(20,31)
-        }
+        heading = copyText("",31f,PAPER,true).apply { maxLines = 1 }
         arrow = Glyph(this,Mark.DOWN,SEA)
-        mode.put(heading,0,WRAP,weight=1f)
+        mode.put(heading,WRAP,WRAP)
         mode.put(arrow,22,22,gap=6)
         mode.click("Выбрать ритм") { showRhythms() }
-        content.put(mode,WRAP,WRAP,top=3)
+        content.put(mode,MATCH,WRAP,top=3)
         caption = copyText("",15f,QUIET)
         content.put(caption,top=2)
         content.put(Space(this),h=3,weight=.4f)
@@ -185,11 +183,11 @@ class MainActivity : AppCompatActivity() {
         center = column().apply { gravity = Gravity.CENTER }
         numeral = copyText("",36f,PAPER).apply {
             typeface = Typeface.create("sans-serif-light",Typeface.NORMAL)
-            setSingleLine()
-            setAutoSize(15,44)
+            maxLines = 1
+            setAutoSize(10,44)
         }
         prompt = copyText("",14f,SEA,true).apply {
-            setSingleLine()
+            maxLines = 1
             setAutoSize(10,16)
         }
         center.put(numeral)
@@ -226,6 +224,18 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT>=26) setAutoSizeTextTypeUniformWithConfiguration(min,max,1,android.util.TypedValue.COMPLEX_UNIT_SP)
     }
 
+    // Measure the new title independently of the previous rhythm's layout.
+    private fun fitHeading() {
+        val available = scroll.width - scroll.paddingLeft - scroll.paddingRight -
+            content.paddingLeft - content.paddingRight - (if (arrow.visibility == View.VISIBLE) dp(28) else 0) - dp(4)
+        if (available <= 0 || heading.text.isEmpty()) return
+        val unit = android.util.TypedValue
+            .applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 31f, resources.displayMetrics)
+        val metrics = android.text.TextPaint(heading.paint).apply { textSize = unit }
+        val width = metrics.measureText(heading.text.toString()).coerceAtLeast(1f)
+        heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, unit * minOf(1f, available / width))
+    }
+
     private fun active(on: Boolean) {
         back.isEnabled = on
         duration.visibility = if (on) View.GONE else View.VISIBLE
@@ -244,6 +254,7 @@ class MainActivity : AppCompatActivity() {
         val total = pattern.cycle*journal.cycles
         hint.text = "РИТМ"
         heading.text = pattern.title
+        fitHeading()
         caption.text = pattern.description
         strip.display(pattern,-1,0f)
         details.text = pattern.phases.joinToString("   ·   ") { "${it.breath.title} ${it.seconds}" }
@@ -275,6 +286,7 @@ class MainActivity : AppCompatActivity() {
         if (!p.playing) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         start.text = if (p.playing) "Пауза" else "Дальше"
         heading.text = if (p.playing) p.rhythm.title else "На паузе"
+        fitHeading()
         caption.text = if (p.playing) p.rhythm.signature else p.rhythm.title
         soundIcon()
         lastSecond=-1

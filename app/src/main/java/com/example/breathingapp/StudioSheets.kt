@@ -15,7 +15,7 @@ import java.util.Locale
 private fun MainActivity.sheet(title: String, body: LinearLayout.(BottomSheetDialog) -> Unit) {
     val dialog = BottomSheetDialog(this)
     val scroll = ScrollView(this).apply {
-        isVerticalScrollBarEnabled = false
+        isVerticalScrollBarEnabled = true
         background = tile(0xff102431.toInt(),28)
     }
     val box = column().apply { setPadding(dp(21),dp(12),dp(21),dp(30)) }
@@ -38,7 +38,7 @@ private fun MainActivity.sheet(title: String, body: LinearLayout.(BottomSheetDia
 private fun MainActivity.option(label: String, desc: String, checked: Boolean = false, run: () -> Unit) =
     line().apply {
         minimumHeight = dp(59)
-        setPadding(dp(14),dp(11),dp(14),dp(11))
+        setPadding(dp(14),dp(9),dp(14),dp(9))
         background = surface(if (checked) tile(0x3323b8a3,18,0x8098f2d9.toInt()) else tile(GLASS,18))
         val texts = column()
         texts.put(copyText(label,16f,if (checked) SEA else PAPER,true,Gravity.START))
@@ -50,7 +50,7 @@ private fun MainActivity.option(label: String, desc: String, checked: Boolean = 
     }
 
 internal fun MainActivity.showRhythms() = sheet("Выбрать ритм") { dialog ->
-    put(copyText("Выберите комфортный темп. Можно дышать без задержек.",14f,QUIET,false,Gravity.START),top=9)
+    put(copyText("Числа обозначают секунды каждой фазы.",14f,QUIET,false,Gravity.START),top=9)
     for (rhythm in catalog) {
         put(option(rhythm.title,rhythm.signature + "   /   " + rhythm.description,
             rhythm.key == journal.selected) {
